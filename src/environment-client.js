@@ -189,7 +189,61 @@ async function ensureEnvironment(payload = {}) {
   }
 }
 
+async function probeCdpEndpoint(cdpUrl, timeoutMs = 1500) {
+  const base = String(cdpUrl || "").trim().replace(/\/$/, "");
+  if (!/^https?:\/\/\S+$/i.test(base)) {
+    return { online: false, url: base, error: "CDP 地址格式不合法" };
+  }
+  try {
+    const { ok, status, parsed } = await easyBrTransport(`${base}/json/version`, {
+      method: "GET",
+      timeoutMs
+    });
+    if (!ok) {
+      return { online: false, url: base, error: `HTTP ${status}` };
+    }
+    return {
+      online: true,
+      url: base,
+      browser: parsed?.Browser || "",
+      protocol_version: parsed?.["Protocol-Version"] || "",
+      websocket_url: parsed?.webSocketDebuggerUrl || ""
+    };
+  } catch (error) {
+    return { online: false, url: base, error: error.message };
+  }
+}
+
 async function getEnvironmentControl(payload = {}) {
+  const cdpUrl = String(payload.cdp_url || payload.cdpUrl || process.env.AIGEO_CDP_URL || "").trim().replace(/\/$/, "");
+  if (cdpUrl) {
+    if (!/^https?:\/\/\S+$/i.test(cdpUrl)) {
+      throw new Error(`非法的 Chrome CDP 地址: ${cdpUrl}`);
+    }
+    return {
+      env: {
+        id: "chrome-cdp",
+        browser_id: "chrome-cdp",
+        environment_id: "chrome-cdp",
+        name: "Chrome CDP",
+        online: true,
+        opened: true,
+        isopen: true,
+        browser_provider: "cdp",
+        cdp_url: cdpUrl
+      },
+      http: cdpUrl,
+      ws: cdpUrl,
+      provider: "cdp",
+      control: {
+        provider: "cdp",
+        http: cdpUrl,
+        ws: cdpUrl,
+        uri: cdpUrl,
+        source: "cdp"
+      }
+    };
+  }
   const provider = normalizeBrowserProvider(
     payload.browser_provider
     || payload.browserProvider
@@ -294,6 +348,7 @@ function normalizeBrowserProvider(value) {
 
 module.exports = {
   setEasyBrTransport,
+  probeCdpEndpoint,
   getEnvironmentStatus,
   getOpenedEnvironments,
   getEnvironmentList,

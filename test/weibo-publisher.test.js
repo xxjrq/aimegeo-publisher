@@ -419,3 +419,38 @@ test('uploadWeiboLibraryImage reconciles proportional CDN downscale 1400x1050 fo
   assert.equal(fs.existsSync(path.join(dir,'weibo-inline-selection-reconciled-by-library.json')),true);
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('uploadWeiboLibraryImage waits for newly uploaded image before falling back to existing top image',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'weibo-race-'));
+ try{
+  const imgPath=path.join(dir,'inline-1440x1080.png'),png=Buffer.alloc(40);
+  Buffer.from('89504e470d0a1a0a','hex').copy(png);png.writeUInt32BE(13,8);png.write('IHDR',12);png.writeUInt32BE(1440,16);png.writeUInt32BE(1080,20);
+  fs.writeFileSync(imgPath,png);
+  const oldUrl='https://wx1.sinaimg.cn/large/old1400x1050.jpg',newUrl='https://wx1.sinaimg.cn/large/new1400x1050.jpg';
+  let uploadedAt=0,selectedUrl='';
+  const page={
+   evaluateFunction:async (fn,...args)=>{
+    const code=fn.toString();
+    if(code.includes("text:d?.innerText||''")){
+     const refreshed=uploadedAt>0&&Date.now()-uploadedAt>=250;
+     const images=refreshed
+      ?[{url:newUrl,width:1400,height:1050,loaded:true,selected:selectedUrl===newUrl},{url:oldUrl,width:1400,height:1050,loaded:true,selected:selectedUrl===oldUrl}]
+      :[{url:oldUrl,width:1400,height:1050,loaded:true,selected:selectedUrl===oldUrl}];
+     return{text:'图片库',inputs:1,selection_action_enabled:Boolean(selectedUrl),images};
+    }
+    if(code.includes('accepts_source'))return{ready:true,library:true,inputs:1};
+    if(code.includes('is-selected')){selectedUrl=args[0];return true;}
+    return{};
+   },
+   bridgeCommand:async action=>{
+    if(action==='upload'){uploadedAt=Date.now();throw new Error('File selection changed: expected 1 files, selected 0');}
+    if(action==='network')return{requests:[]};
+    return{ok:true};
+   }
+  };
+  const {uploadWeiboLibraryImage}=require('../src/selfmedia/weibo-publisher');
+  const result=await uploadWeiboLibraryImage(page,imgPath,dir,'inline');
+  assert.equal(result.url,newUrl);
+  assert.equal(selectedUrl,newUrl);
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});

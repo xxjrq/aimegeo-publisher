@@ -82,7 +82,83 @@ function classifyPublication(result = {}) {
   return 'failed';
 }
 function displayPublicationStatus(status) {
-  return {published:'已发布',submitted:'已提交',draft_saved:'草稿',draft_only:'草稿',publishing:'发布中',needs_user_action:'待人工处理',submitted_unknown:'待核验',submission_unknown:'待核验',readback_required:'待核验',failed:'失败'}[status] || '待核验';
+  return {published:'已发布',submitted:'已提交',draft_saved:'草稿',draft_only:'草稿',publishing:'发布中',needs_user_action:'待人工处理',submitted_unknown:'待核验',submission_unknown:'待核验',readback_required:'待核验',daily_limit_reached:'今日额度已满',unsupported:'未接入',failed:'失败'}[status] || '待核验';
+}
+function describePublicationStatus(status, result = {}) {
+  const normalized = String(status || '').trim() || (result?.success ? 'submitted' : 'failed');
+  const map = {
+    published: {
+      label: '已公开发布',
+      summary: '已确认文章公开链接与内容可见。',
+      action_hint: '可直接复制公开链接或继续监测收录与 AI 引用。'
+    },
+    submitted: {
+      label: '已提交，平台审核/处理中',
+      summary: '平台已接收本次提交，正在审核或转码中。',
+      action_hint: '无需重复提交，稍后可在创作中心确认公开链接。'
+    },
+    draft_saved: {
+      label: '已保存为草稿',
+      summary: '正文与素材已写入平台草稿箱，未对外公开发布。',
+      action_hint: '可在平台草稿箱核对排版后手动或自动触发正式发布。'
+    },
+    draft_only: {
+      label: '已保存为草稿',
+      summary: '正文与素材已写入平台草稿箱，未对外公开发布。',
+      action_hint: '可在平台草稿箱核对排版后手动或自动触发正式发布。'
+    },
+    draft_ready: {
+      label: '预检填充成功（未提交）',
+      summary: '已在真实编辑器完成标题、正文与字段填充验证，未点击正式发布。',
+      action_hint: '确认无误后去掉 --dry-run 即可执行正式发布。'
+    },
+    publishing: {
+      label: '正在发布',
+      summary: '发布任务仍在执行中。',
+      action_hint: '请等待当前任务结束。'
+    },
+    submission_unknown: {
+      label: '已发起投稿，结果待核验（防重投已锁定）',
+      summary: '系统已点击或触发提交，但未拿到明确的页面回执，为防止重复发文已自动锁定。',
+      action_hint: '切勿直接重投！请先到平台创作后台看一眼是否已进草稿/审核中。'
+    },
+    submitted_unknown: {
+      label: '已发起投稿，结果待核验（防重投已锁定）',
+      summary: '系统已点击或触发提交，但未拿到明确的页面回执，为防止重复发文已自动锁定。',
+      action_hint: '切勿直接重投！请先到平台创作后台看一眼是否已进草稿/审核中。'
+    },
+    readback_required: {
+      label: '已发起投稿，结果待核验（防重投已锁定）',
+      summary: '需要回读平台创作后台确认最终发布结果。',
+      action_hint: '先在平台后台确认状态，不要重复提交。'
+    },
+    needs_user_action: {
+      label: '需本人操作（登录 / 验证码 / 安全验证）',
+      summary: '平台弹出登录、验证码、滑块或实名安全确认，必须由本人在浏览器处理。',
+      action_hint: '在已连接的浏览器窗口完成验证或登录后重新运行。'
+    },
+    daily_limit_reached: {
+      label: '平台今日发文已达上限（未提交）',
+      summary: '账号触发平台当日发文次数限制，本次未写入对外投稿。',
+      action_hint: '可切换同平台其他账号或明日再试，不占用本次内部重试资格。'
+    },
+    unsupported: {
+      label: '暂未配置该平台适配器',
+      summary: '内置列表与本地适配器目录中均未找到该平台脚本。',
+      action_hint: '运行 aimegeo-publisher init-adapter <平台> --url <编辑页URL> 即可接入并沉淀。'
+    },
+    failed: {
+      label: '提交前失败（未对外发布）',
+      summary: '在准备素材或填写编辑器阶段失败，尚未点击正式投稿，可安全修正后重试。',
+      action_hint: '查看 diagnosis 中的现场截图与源码路径，修复后先 --dry-run 再正式发布。'
+    }
+  };
+  const entry = map[normalized] || {
+    label: displayPublicationStatus(normalized),
+    summary: String(result?.message || result?.error || '请结合输出详情确认当前状态。'),
+    action_hint: '可查看现场证据目录与日志定位原因。'
+  };
+  return { code: normalized, ...entry };
 }
 function normalizePreparationFailure(result,intentRequested){
   if(intentRequested||result?.success!==false||result.submission_uncertain===true||Number(result.submit_count||0)>0
@@ -105,7 +181,7 @@ function protectNativeOutcome(result,intentRequested){
     ...(publicationChallenge(result)&&result.requires_user_action!==false?{requires_user_action:true}:{}),
     ...(result.success===false&&intentRequested&&!rejected?{submission_uncertain:true,no_resubmit:true}:{})};
 }
-module.exports = { protectNativeOutcome,normalizePreparationFailure,normalizeLocalPreparationError,classifyDispatchedPublication, submissionAlreadyStarted, publicArticleURL, classifyPublication, executionKey, displayPublicationStatus, safePublicationResult, safeBridgeFailure };
+module.exports = { protectNativeOutcome,normalizePreparationFailure,normalizeLocalPreparationError,classifyDispatchedPublication, submissionAlreadyStarted, publicArticleURL, classifyPublication, executionKey, displayPublicationStatus, describePublicationStatus, safePublicationResult, safeBridgeFailure };
 
 function safeBridgeFailure(error) {
   if (!/^[a-z_]{1,40}$/.test(error?.bridgeAction || '')) return undefined;

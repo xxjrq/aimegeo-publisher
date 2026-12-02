@@ -5,6 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const { rejectRemovedPlatform } = require('./publish-content');
 const { extractOverseasAccountProfile, isSameOverseasAccount } = require('./selfmedia/overseas-account-profile');
+const { resolveAdapter } = require('./adapter-registry');
 const OVERSEAS_ACCOUNT_PLATFORMS = new Set(['youtube', 'facebook', 'x', 'instagram']);
 
 const PLATFORM_TARGETS = {
@@ -171,7 +172,50 @@ async function syncPlatformAccount(job, options = {}) {
   rejectRemovedPlatform(payload.platform);
   const platform = normalizePlatform(payload.platform);
   if (!PLATFORM_TARGETS[platform]) {
-    throw new Error(`暂不支持同步平台: ${payload.platform || ""}`);
+    const customAdapter = resolveAdapter(payload.platform || platform, {
+      adapterPath: payload.adapter_path || payload.adapterPath,
+      adapterDirs: payload.adapter_dirs
+    });
+    if (!customAdapter) {
+      throw new Error(`暂不支持同步平台: ${payload.platform || ""}`);
+    }
+    const control = await withTimeout(
+      getEnvironmentControl(payload),
+      Number(options.environmentControlTimeoutMs || 30000),
+      "读取浏览器调试地址超时，请确认浏览器环境已打开"
+    );
+    if (!customAdapter.hasInspectAccount) {
+      return {
+        success: true,
+        status: "manual_check_supported",
+        action: job.action || "sync_account",
+        module_key: job.module_key || "publish.self_accounts",
+        platform: customAdapter.id,
+        platform_label: customAdapter.name,
+        message: `${customAdapter.name} 为自定义适配器，暂未实现 inspectAccount(ctx)，可直接运行 publish --dry-run 验证登录态`
+      };
+    }
+    const target = await openPage(control.http, customAdapter.entryUrl);
+    let page;
+    try {
+      page = await connectTargetPage(control.http, target, 10000);
+      const inspected = await customAdapter.module.inspectAccount({ page, control, target, payload, adapter: customAdapter });
+      const loggedIn = inspected?.logged_in !== false;
+      return {
+        success: loggedIn,
+        status: loggedIn ? "connected" : "login_required",
+        action: job.action || "sync_account",
+        module_key: job.module_key || "publish.self_accounts",
+        account_profile: {
+          platform: customAdapter.id,
+          platform_label: customAdapter.name,
+          ...(inspected && typeof inspected === "object" ? inspected : {})
+        },
+        message: loggedIn ? `${customAdapter.name} 账号已就绪` : `${customAdapter.name} 未登录，请在浏览器登录后重试`
+      };
+    } finally {
+      if (target?.id) await closeTarget(control.http, target.id).catch(() => {});
+    }
   }
 
   const control = await withTimeout(

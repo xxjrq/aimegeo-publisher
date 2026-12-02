@@ -5,7 +5,9 @@ const https = require("https");
 const os = require("os");
 const path = require("path");
 const easyWebBridge = require("./easy-webbridge-client");
-const { protectNativeOutcome,normalizePreparationFailure,normalizeLocalPreparationError,classifyPublication, classifyDispatchedPublication, safePublicationResult, submissionAlreadyStarted } = require("./selfmedia-publication-policy");
+const { protectNativeOutcome,normalizePreparationFailure,normalizeLocalPreparationError,classifyPublication, classifyDispatchedPublication, safePublicationResult, submissionAlreadyStarted, describePublicationStatus } = require("./selfmedia-publication-policy");
+const { resolveAdapter } = require("./adapter-registry");
+const { recordLesson } = require("./learning-store");
 const { selectCsdnTags } = require("./selfmedia/csdn-tags");
 const {readCsdnPublicationOutcome, csdnDailyLimitResult} = require('./selfmedia/csdn-publication-outcome');
 const {preflightCsdnBodyLogoFiles, uploadCsdnBodyLogoOnce, renderCsdnMappedMarkdown, buildCsdnArticleMediaExpectation, preflightCsdnArticleMediaFiles, uploadCsdnArticleMediaOnce, renderCsdnArticleMediaMarkdown, buildCsdnImportedImageExpectation} = require('./selfmedia/csdn-body-images');
@@ -376,6 +378,13 @@ class PublishService {
         ? "发布任务缺少 platform：请通过 record_id 回源读取任务记录后再发布"
         : "缺少发布平台");
     }
+    const customAdapter = resolveAdapter(platform, {
+      adapterPath: payload.adapter_path || payload.adapterPath,
+      adapterDirs: payload.adapter_dirs
+    });
+    if (customAdapter) {
+      return await runCustomAdapterPublish(customAdapter, job, { dryRun: isDryRunPayload(payload) });
+    }
     if (normalizeContentType(payload) === 'video') return publishVideo(job);
     resolveCsdnUpdateTarget(payload, normalizeSelfMediaPlatform(platform));
     if (normalizeSelfMediaPlatform(platform)==='douyin') return {success:false,status:'needs_user_action',message:'抖音当前仅支持账号管理，正式投稿尚未验收'};
@@ -402,12 +411,15 @@ class PublishService {
         ...(job.cleanup_warning ? {cleanup_warning:job.cleanup_warning} : {}), publishedAt: status === "published" ? result.publishedAt : "" });
     }
 
+    const unsupportedInfo = describePublicationStatus('unsupported');
     return {
       success: false,
       platform,
+      status: 'unsupported',
+      status_label_zh: unsupportedInfo.label,
       publishURL: "",
-      publishedAt: new Date().toISOString(),
-      error: `暂不支持平台: ${platform}`
+      publishedAt: "",
+      error: `暂未接入平台 "${platform}"：可运行 aimegeo-publisher init-adapter ${platform} --url <编辑页URL> 快速生成并沉淀适配器`
     };
   }
 
@@ -423,6 +435,25 @@ class PublishService {
         : "缺少发布平台");
     }
 
+    const customAdapter = resolveAdapter(platform, {
+      adapterPath: payload.adapter_path || payload.adapterPath,
+      adapterDirs: payload.adapter_dirs
+    });
+    if (customAdapter) {
+      const control = await getEnvironmentControl(payload);
+      const entryUrl = payload.entry_url || customAdapter.entryUrl;
+      const opened = await openPage(control.http, entryUrl);
+      return {
+        success: true,
+        status: "prepared",
+        platform: customAdapter.name,
+        adapter_id: customAdapter.id,
+        adapter_file: customAdapter.filePath,
+        url: entryUrl,
+        targetId: opened.id,
+        checked_at: new Date().toISOString()
+      };
+    }
 
     if (isSelfMediaPlatform(platform)) {
       return prepareSelfMediaPlatform(job);
@@ -440,6 +471,13 @@ class PublishService {
     const payload = job.payload || {};
     const platform = String(payload.platform || job.platform || "");
     rejectRemovedPlatform(platform, job.module_key, job.action);
+    const customAdapter = resolveAdapter(platform, {
+      adapterPath: payload.adapter_path || payload.adapterPath,
+      adapterDirs: payload.adapter_dirs
+    });
+    if (customAdapter) {
+      return await runCustomAdapterPublish(customAdapter, job, { dryRun: true });
+    }
     if (normalizeContentType(payload) === 'video') return publishVideo({ ...job, payload: { ...payload, dry_run: true } });
     resolveCsdnUpdateTarget(payload, normalizeSelfMediaPlatform(platform));
     if (isSelfMediaPlatform(platform)) {
@@ -455,8 +493,230 @@ class PublishService {
   }
 }
 
+async function runCustomAdapterPublish(adapter, job, { dryRun = false } = {}) {
+  const payload = job.payload || {};
+  const control = await getEnvironmentControl(payload);
+  if (!control.http) throw new Error("没有拿到浏览器调试地址，无法执行自定义适配器发布");
+  const entryUrl = String(payload.entry_url || adapter.entryUrl || "").trim();
+  const evidenceDir = ensureEvidenceDir(adapter.id, job.id || Date.now());
+  const target = await openPage(control.http, entryUrl);
+  let page;
+  let intentMarked = false;
+  const markSubmitIntent = async () => {
+    intentMarked = true;
+    job.submit_intent_requested = true;
+    job.submit_intent_started = true;
+    if (typeof job.beforeSubmit === "function") {
+      await job.beforeSubmit();
+    }
+  };
+  const saveLesson = (lesson, meta = {}) => {
+    try {
+      return recordLesson(adapter.id, { lesson, ...meta });
+    } catch {
+      return null;
+    }
+  };
+
+  try {
+    page = await connectTargetPage(control.http, target, 10000);
+    page.abortSignal = job.signal;
+    const content = firstNonEmpty(payload.content_markdown, payload.content, "");
+    const title = firstNonEmpty(payload.article_title, payload.title, "未命名文章");
+    const images = collectSelfMediaImageSources(payload);
+    const ctx = {
+      page,
+      control,
+      target,
+      job,
+      payload,
+      dryRun: Boolean(dryRun),
+      deliveryGoal: String(payload.delivery_goal || "publish").trim(),
+      evidenceDir,
+      adapter: {
+        id: adapter.id,
+        name: adapter.name,
+        version: adapter.version,
+        entryUrl,
+        filePath: adapter.filePath
+      },
+      article: {
+        title,
+        content,
+        summary: String(payload.summary || "").trim(),
+        tags: Array.isArray(payload.tags) ? payload.tags : [],
+        cover: String(payload.cover_image || "").trim(),
+        images,
+        videoPath: String(payload.video_path || payload.videoPath || "").trim(),
+        contentType: normalizeContentType(payload)
+      },
+      utils: {
+        sleep,
+        clickVisibleText,
+        evaluateFunctionWithTimeout,
+        captureEvidenceScreenshot,
+        markdownToParagraphs,
+        escapeHTML,
+        firstNonEmpty
+      },
+      markSubmitIntent,
+      saveLesson
+    };
+
+    const rawResult = await adapter.module.publish(ctx);
+    const baseResult = rawResult && typeof rawResult === "object"
+      ? rawResult
+      : { success: Boolean(rawResult), status: rawResult ? "submitted" : "failed" };
+
+    if (dryRun) {
+      const status = baseResult.status || (baseResult.success === false ? "failed" : "draft_ready");
+      return {
+        ...baseResult,
+        dry_run: true,
+        status,
+        status_label_zh: describePublicationStatus(status, baseResult).label,
+        platform: baseResult.platform || adapter.name,
+        adapter_id: adapter.id,
+        adapter_file: adapter.filePath,
+        entry_url: entryUrl,
+        evidenceDir: baseResult.evidenceDir || evidenceDir,
+        publishedAt: ""
+      };
+    }
+
+    const priorIntent = submissionAlreadyStarted({ status: payload.publication_status, payload }, {
+      platform: adapter.id,
+      accountId: payload.publish_account_id
+    });
+    const outcome = protectNativeOutcome(baseResult, priorIntent || intentMarked || job.submit_intent_started === true);
+    const status = outcome.status;
+    return {
+      ...safePublicationResult({
+        ...outcome,
+        status,
+        platform: outcome.platform || adapter.name,
+        evidenceDir: outcome.evidenceDir || evidenceDir,
+        publishedAt: status === "published" ? outcome.publishedAt : ""
+      }),
+      status_label_zh: describePublicationStatus(status, outcome).label,
+      adapter_id: adapter.id,
+      adapter_file: adapter.filePath,
+      entry_url: entryUrl
+    };
+  } catch (error) {
+    if (page && evidenceDir) {
+      await captureEvidenceScreenshot(page, evidenceDir, "adapter-failure.png").catch(() => {});
+    }
+    if (intentMarked || job.submit_intent_started === true) {
+      const status = "submission_unknown";
+      return {
+        success: false,
+        status,
+        status_label_zh: describePublicationStatus(status).label,
+        submission_uncertain: true,
+        no_resubmit: true,
+        platform: adapter.name,
+        adapter_id: adapter.id,
+        adapter_file: adapter.filePath,
+        entry_url: entryUrl,
+        evidenceDir,
+        message: `${adapter.name} 已发起提交但后续异常（${error.message}），已锁定防重投`
+      };
+    }
+    error.evidenceDir = error.evidenceDir || evidenceDir;
+    error.adapterFile = error.adapterFile || adapter.filePath;
+    throw error;
+  } finally {
+    await cleanupPublishingControl(page, control, job);
+  }
+}
+
+async function inspectTargetPage(options = {}) {
+  const url = String(options.url || "").trim();
+  if (!/^https?:\/\/\S+$/i.test(url)) {
+    throw new Error("inspect-page 需要提供合法的 --url https://...");
+  }
+  const control = await getEnvironmentControl(options);
+  if (!control.http) throw new Error("没有拿到浏览器调试地址，无法探查页面");
+  const evidenceDir = ensureEvidenceDir("inspect-page", Date.now());
+  const target = await openPage(control.http, url);
+  let page;
+  try {
+    page = await connectTargetPage(control.http, target, 12000);
+    await sleep(Math.max(500, Math.min(15000, Number(options.waitMs || 2500))));
+    const snapshot = await page.evaluateFunction(() => {
+      const isVisible = (el) => {
+        if (!el || !el.getBoundingClientRect) return false;
+        const rect = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
+      };
+      const buildSelector = (el) => {
+        if (!el) return "";
+        if (el.id) return `#${el.id}`;
+        const parts = [el.tagName.toLowerCase()];
+        const name = el.getAttribute("name");
+        const placeholder = el.getAttribute("placeholder");
+        if (name) parts.push(`[name="${name}"]`);
+        if (placeholder) parts.push(`[placeholder="${placeholder.slice(0, 30)}"]`);
+        if (!name && !placeholder && typeof el.className === "string" && el.className.trim()) {
+          const classes = el.className.trim().split(/\s+/).slice(0, 2).join(".");
+          if (classes) parts.push(`.${classes}`);
+        }
+        return parts.join("");
+      };
+      const inputs = [...document.querySelectorAll("input, textarea")].filter(isVisible).slice(0, 25).map((el) => ({
+        tag: el.tagName.toLowerCase(),
+        type: el.getAttribute("type") || "",
+        name: el.getAttribute("name") || "",
+        placeholder: el.getAttribute("placeholder") || "",
+        selector: buildSelector(el)
+      }));
+      const editors = [...document.querySelectorAll('[contenteditable="true"], .ProseMirror, .CodeMirror, .cm-editor, textarea, iframe')]
+        .filter(isVisible)
+        .slice(0, 15)
+        .map((el) => ({
+          tag: el.tagName.toLowerCase(),
+          className: typeof el.className === "string" ? el.className.slice(0, 80) : "",
+          contenteditable: el.getAttribute("contenteditable") || "",
+          selector: buildSelector(el)
+        }));
+      const fileInputs = [...document.querySelectorAll('input[type="file"]')].slice(0, 10).map((el) => ({
+        accept: el.getAttribute("accept") || "",
+        multiple: el.hasAttribute("multiple"),
+        selector: buildSelector(el)
+      }));
+      const actionButtons = [...document.querySelectorAll("button, [role='button'], a")]
+        .filter(isVisible)
+        .map((el) => ({ text: String(el.innerText || el.textContent || "").trim().replace(/\s+/g, " "), selector: buildSelector(el) }))
+        .filter((item) => item.text && item.text.length <= 24 && /发布|发表|投稿|提交|保存|草稿|publish|post|submit|draft/i.test(item.text))
+        .slice(0, 20);
+      return {
+        url: location.href,
+        title: document.title,
+        is_login_page: /login|signin|passport|auth/i.test(location.href),
+        inputs,
+        editors,
+        file_inputs: fileInputs,
+        action_buttons: actionButtons
+      };
+    });
+    const screenshotPath = path.join(evidenceDir, "inspect-page.png");
+    await page.screenshot(screenshotPath).catch(() => {});
+    return {
+      ok: true,
+      ...snapshot,
+      evidence_dir: evidenceDir,
+      screenshot: fs.existsSync(screenshotPath) ? screenshotPath : ""
+    };
+  } finally {
+    await cleanupPublishingControl(page, control, {});
+  }
+}
+
 module.exports = {
   PublishService,
+  inspectTargetPage,
   __test: {
     verifiedXhsNativeImagePaths,
     restoreCsdnImportedTitle,

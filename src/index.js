@@ -55,11 +55,26 @@ const easyWebBridge = require('./easy-webbridge-client');
 const cdpClient = require('./cdp-client');
 const publishContent = require('./publish-content');
 const publicationPolicy = require('./selfmedia-publication-policy');
+const adapterRegistry = require('./adapter-registry');
+const learningStore = require('./learning-store');
 const { createPublicationObserver } = require('./selfmedia/publication-observer');
 const csdnTags = require('./selfmedia/csdn-tags');
 const xhsPublicationContract = require('./selfmedia/xhs-publication-contract');
 const xhsLongArticle = require('./selfmedia/xiaohongshu/xhs-long-article');
 const nativeLayoutBlocks = require('./selfmedia/native-layout-blocks');
+
+function listAllPlatforms(options = {}) {
+  const discovered = adapterRegistry.discoverAdapters(options);
+  const custom = discovered.adapters.map((item) => item.id);
+  return {
+    builtin_article: [...ARTICLE_PLATFORMS],
+    builtin_video: [...VIDEO_PLATFORMS],
+    custom,
+    all: Array.from(new Set([...PLATFORMS, ...custom])),
+    adapter_dirs: discovered.dirs,
+    adapter_errors: discovered.errors
+  };
+}
 
 module.exports = {
   version: pkg.version,
@@ -67,7 +82,9 @@ module.exports = {
   PLATFORMS,
   ARTICLE_PLATFORMS,
   VIDEO_PLATFORMS,
+  listAllPlatforms,
   PublishService: publishServiceMod.PublishService,
+  inspectTargetPage: publishServiceMod.inspectTargetPage,
   publishServiceMod,
   runVideoPublish: videoPublisherMod.runVideoPublish,
   verifyVideoFile: videoPublisherMod.verifyVideoFile,
@@ -81,6 +98,9 @@ module.exports = {
   cdpClient,
   publishContent,
   publicationPolicy,
+  describePublicationStatus: publicationPolicy.describePublicationStatus,
+  adapterRegistry,
+  learningStore,
   createPublicationObserver,
   csdnTags,
   xhsPublicationContract,

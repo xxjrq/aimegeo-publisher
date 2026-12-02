@@ -128,10 +128,16 @@ async function selectWeiboLibraryImage(page,image){
  if(!image.loaded||!/^https:\/\/[^/]+\.sinaimg\.cn\//.test(image.url))throw fail('weibo_uploaded_image_unconfirmed');
  // Invoke this observed native DOM handler once. A background modal may still
  // be entering at half scale, so a coordinate ACK does not prove selection.
- const found=await page.evaluateFunction(url=>{const d=[...document.querySelectorAll('[role=dialog]:not([class*="transition-leave-active"])')].at(-1),images=[...(d?.querySelectorAll('img')||[])].filter(n=>(n.currentSrc||n.src)===url);if(images.length!==1)return false;const tile=images[0].closest('.image-item');if(!tile)return false;if(!tile.classList.contains('is-selected'))tile.click();return true;},image.url);
+ const clickUnselected=()=>page.evaluateFunction(url=>{const d=[...document.querySelectorAll('[role=dialog]:not([class*="transition-leave-active"])')].at(-1),images=[...(d?.querySelectorAll('img')||[])].filter(n=>(n.currentSrc||n.src)===url);if(images.length!==1)return false;const tile=images[0].closest('.image-item');if(!tile)return false;if(!tile.classList.contains('is-selected'))tile.click();return true;},image.url);
+ const found=await clickUnselected();
  if(!found)throw fail('weibo_native_library_tile_unconfirmed');
- const selected=await waitRead(()=>readWeiboLibrary(page),s=>s.images.filter(i=>i.selected).length===1&&s.images.some(i=>i.url===image.url&&i.loaded&&i.selected)&&s.selection_action_enabled,10000);
- if(selected.images.filter(i=>i.selected).length!==1||!selected.images.some(i=>i.url===image.url&&i.loaded&&i.selected)||!selected.selection_action_enabled)throw fail('weibo_native_library_selection_unconfirmed');
+ const isSelected=s=>s.images.filter(i=>i.selected).length===1&&s.images.some(i=>i.url===image.url&&i.loaded&&i.selected)&&s.selection_action_enabled;
+ let selected=await waitRead(()=>readWeiboLibrary(page),isSelected,2000).catch(()=>null);
+ if(!selected||!isSelected(selected)){
+  await clickUnselected().catch(()=>false);
+  selected=await waitRead(()=>readWeiboLibrary(page),isSelected,8000);
+ }
+ if(!isSelected(selected))throw fail('weibo_native_library_selection_unconfirmed');
 }
 function parseWeiboUploadResponse(body){
  // The native uploader sometimes wraps its JSON in this legacy iframe
@@ -181,19 +187,26 @@ async function uploadWeiboLibraryImage(page,file,directory,role){
   if(!accepted){
    await refreshWeiboLibrary(page,{evidenceDir:directory}).catch(()=>{});
    const isValidWeiboImg=i=>i.loaded&&/^https:\/\/[^/]+\.sinaimg\.cn\//.test(i.url);
-   const pickFromLibrary=s=>{
+   const pickAddedFromLibrary=s=>{
     const addedByDiff=(s?.images||[]).filter(i=>!before.images.some(p=>p.url===i.url)&&isValidWeiboImg(i));
     if(addedByDiff.length===1)return addedByDiff[0];
     if(addedByDiff.length>1&&dims){
      const dimMatch=addedByDiff.find(i=>weiboDimsMatch(i,dims));
      if(dimMatch)return dimMatch;
     }
+    return null;
+   };
+   const pickTopFromLibrary=s=>{
     const top=(s?.images||[])[0];
     if(top&&isValidWeiboImg(top)&&weiboDimsMatch(top,dims))return top;
     return null;
    };
-   const matchedState=await waitRead(()=>readWeiboLibrary(page),s=>Boolean(pickFromLibrary(s)),15000).catch(()=>null);
-   reconciledLibraryImage=pickFromLibrary(matchedState);
+   const addedState=await waitRead(()=>readWeiboLibrary(page),s=>Boolean(pickAddedFromLibrary(s)),6000).catch(()=>null);
+   reconciledLibraryImage=pickAddedFromLibrary(addedState);
+   if(!reconciledLibraryImage){
+    const fallbackState=addedState||await readWeiboLibrary(page).catch(()=>null);
+    reconciledLibraryImage=pickTopFromLibrary(fallbackState);
+   }
    if(!reconciledLibraryImage){
     writeEvidence(directory,`weibo-${role}-selection-failed.json`,{message:error.message,readback_error:'weibo_upload_native_success_unconfirmed',library:await readWeiboLibrary(page),no_reupload:true});
     throw fail('weibo_upload_outcome_readback_only');

@@ -17,12 +17,14 @@ function main() {
   fs.mkdirSync(packageDir, { recursive: true });
 
   try {
-    for (const rel of ['package.json', 'LICENSE', 'README.md']) {
+    for (const rel of ['package.json', 'LICENSE', 'README.md', 'ADAPTER-SPEC.md']) {
       const src = path.join(pkgRoot, rel);
       if (fs.existsSync(src)) fs.copyFileSync(src, path.join(packageDir, rel));
     }
-    for (const dir of ['bin', 'src']) {
-      fs.cpSync(path.join(pkgRoot, dir), path.join(packageDir, dir), {
+    for (const dir of ['bin', 'src', 'skills']) {
+      const srcDir = path.join(pkgRoot, dir);
+      if (!fs.existsSync(srcDir)) continue;
+      fs.cpSync(srcDir, path.join(packageDir, dir), {
         recursive: true,
         filter: (item) => path.basename(item) !== '.DS_Store'
       });
