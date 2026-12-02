@@ -1,0 +1,34 @@
+{
+  "name": "aimegeo-publisher",
+  "version": "1.0.0",
+  "description": "Open-source multi-platform self-media publishing adapters and CLI for Easy WebBridge and Chrome CDP.",
+  "license": "MIT",
+  "main": "./src/index.js",
+  "bin": {
+    "aimegeo-publisher": "./bin/aimegeo-publisher.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "aimegeo",
+    "selfmedia",
+    "publisher",
+    "cli",
+    "easy-webbridge",
+    "cdp"
+  ],
+  "dependencies": {
+    "nodejs-websocket": "^1.7.2"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "pack:bundle": "node scripts/build-release-bundle.cjs"
+  },
+  "files": [
+    "bin/**",
+    "src/**",
+    "README.md",
+    "LICENSE"
+  ]
+}
