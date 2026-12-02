@@ -161,6 +161,12 @@ async function readWeiboAcceptedUpload(page,sourceSHA,since){
  if(!blob)throw fail('weibo_upload_source_blob_unconfirmed');
  return{source:'weibo_native_upload_readback',verified:true,source_sha256:sourceSHA,source_blob_sha256:blob.sha256,pid:pics[0].pid,native_upload:{request_id:posts[0].requestId,http_status:200,code:upload.code,ret:1},native_registration:{request_id:registrations[0].requestId,http_status:200,code:registration.code},source_blob:blob};
 }
+function weiboDimsMatch(img,dims){
+ if(!dims||!dims.width||!dims.height)return true;
+ if(!img||!(img.width>0)||!(img.height>0))return false;
+ if(img.width===dims.width&&img.height===dims.height)return true;
+ return img.width<=dims.width&&img.height<=dims.height&&Math.abs((img.width/img.height)-(dims.width/dims.height))<=0.02;
+}
 async function uploadWeiboLibraryImage(page,file,directory,role){
  const before=await readWeiboLibrary(page);if(!before.text.includes('图片库')||before.inputs!==1)throw fail('weibo_native_image_library_required');
  const bytes=fs.readFileSync(file),sourceSHA=hash(bytes),dims=readImageDimensions(bytes),extension=path.extname(file).toLowerCase(),mime={'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.bmp':'image/bmp','.heic':'image/heic'}[extension];
@@ -179,11 +185,11 @@ async function uploadWeiboLibraryImage(page,file,directory,role){
     const addedByDiff=(s?.images||[]).filter(i=>!before.images.some(p=>p.url===i.url)&&isValidWeiboImg(i));
     if(addedByDiff.length===1)return addedByDiff[0];
     if(addedByDiff.length>1&&dims){
-     const dimMatch=addedByDiff.find(i=>i.width===dims.width&&i.height===dims.height);
+     const dimMatch=addedByDiff.find(i=>weiboDimsMatch(i,dims));
      if(dimMatch)return dimMatch;
     }
     const top=(s?.images||[])[0];
-    if(top&&isValidWeiboImg(top)&&(!dims||(top.width===dims.width&&top.height===dims.height)))return top;
+    if(top&&isValidWeiboImg(top)&&weiboDimsMatch(top,dims))return top;
     return null;
    };
    const matchedState=await waitRead(()=>readWeiboLibrary(page),s=>Boolean(pickFromLibrary(s)),15000).catch(()=>null);
@@ -632,4 +638,4 @@ async function submitWeiboFinalConfirmation(page,{job,evidenceDir,assertIdentity
   const confirmed=Boolean(publicURL||/发布成功/.test(receipt?.text||'')||(receipt?.notices||[]).some(n=>/发布成功|审核中/.test(n)));if(confirmed)job.preserveTaskPageOnPublicationFailure=false;
   const output={success:confirmed,status:confirmed?'submitted':'submission_unknown',publication_status:confirmed?'submitted':'submission_unknown',platform:'微博',publishURL:publicURL,publishUrl:publicURL,submit_count:1,no_resubmit:true,submission_uncertain:!confirmed,message:confirmed?'微博已提交，公开状态待核验':'微博已点击一次投稿，回执待核验',evidenceDir};writeEvidence(evidenceDir,'weibo-result.json',{...output,readback:receipt,error:result.error});return output;
 }
-module.exports={isWeiboNewDraftReady,publishWeiboPreparedRehearsal,isWeiboZeroCropReentry,readWeiboRehearsalInlineResume,resumeWeiboPreparedBody,snapshotWeiboSecurity,settleWeiboClosingCrop,resumeWeiboUploadedCover,assertWeiboUploadedCoverProof,reviewAndSubmitWeiboPreparedArticle,assertWeiboPreparedBodyTarget,assertWeiboPreparedBodyResume,openWeiboCoverLibrary,readWeiboDeclarationControls,submitWeiboFinalConfirmation,assertWeiboNativeResumeTarget,publishWeiboArticle,assertWeiboEditorIdentity,readWeiboEditorState,readWeiboReceipt,isWeiboArticleURL,weiboDraftId,assertWeiboBody,clickWeiboControl,clickWeiboImageTool,assertWeiboInlineResume,assertWeiboEmptyDraftResume,readWeiboAcceptedUpload,readWeiboLibrary,refreshWeiboLibrary,uploadWeiboLibraryImage,selectWeiboLibraryImage,weiboMarkdownHTML,isWeiboTableTailAnomaly,assertWeiboBodyLayoutResume,assertWeiboOwnedReplacement,assertWeiboPreparedResume,pasteWeiboHTML,readWeiboCrop,confirmWeiboCoverCrop};
+module.exports={weiboDimsMatch,isWeiboNewDraftReady,publishWeiboPreparedRehearsal,isWeiboZeroCropReentry,readWeiboRehearsalInlineResume,resumeWeiboPreparedBody,snapshotWeiboSecurity,settleWeiboClosingCrop,resumeWeiboUploadedCover,assertWeiboUploadedCoverProof,reviewAndSubmitWeiboPreparedArticle,assertWeiboPreparedBodyTarget,assertWeiboPreparedBodyResume,openWeiboCoverLibrary,readWeiboDeclarationControls,submitWeiboFinalConfirmation,assertWeiboNativeResumeTarget,publishWeiboArticle,assertWeiboEditorIdentity,readWeiboEditorState,readWeiboReceipt,isWeiboArticleURL,weiboDraftId,assertWeiboBody,clickWeiboControl,clickWeiboImageTool,assertWeiboInlineResume,assertWeiboEmptyDraftResume,readWeiboAcceptedUpload,readWeiboLibrary,refreshWeiboLibrary,uploadWeiboLibraryImage,selectWeiboLibraryImage,weiboMarkdownHTML,isWeiboTableTailAnomaly,assertWeiboBodyLayoutResume,assertWeiboOwnedReplacement,assertWeiboPreparedResume,pasteWeiboHTML,readWeiboCrop,confirmWeiboCoverCrop};

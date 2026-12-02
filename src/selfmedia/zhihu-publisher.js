@@ -417,15 +417,16 @@ async function publishZhihuArticle(page, article, options) {
   if (typeof assertIdentity === 'function') await assertIdentity();
   await job.beforeSubmit();
   const currentSubmitURL=await page.evaluateFunction(()=>location.href),submitDraftId=/^https:\/\/zhuanlan\.zhihu\.com\/p\/(\d+)\/edit(?:[?#]|$)/.exec(currentSubmitURL||'')?.[1]||resume?.draft_id;
-  const submitObserver=submitDraftId?await require('./zhihu-submit-network').startZhihuSubmitNetwork(page,evidenceDir,submitDraftId):null;
+  const {confirmedZhihuSubmitObservation,startZhihuSubmitNetwork}=require('./zhihu-submit-network');
+  const submitObserver=submitDraftId?await startZhihuSubmitNetwork(page,evidenceDir,submitDraftId):null;
   writeEvidence(evidenceDir,'zhihu-submit-intent.json',{job_id:job.id,at:new Date().toISOString(),submit_count:0});
   // A lost acknowledgement can only be read back; it must never click again.
   const finalClick=()=>clickZhihuObservedPublishButton(page,{url:resume?editorURL:null,title:article.title,job,evidenceDir});
   job.preserveTaskPageOnPublicationFailure=true;
   let submitted;
-  try { submitted = await submitOnceAndRead(finalClick, async () => {await submitObserver?.capture();return page.evaluateFunction(() => ({url:location.href,text:document.body.innerText.slice(-6000),
-    links:[...document.querySelectorAll('a[href]')].filter(a=>/zhuanlan\.zhihu\.com\/p\/\d+/.test(a.href)).map(a=>a.href)}));},
-  value => isZhihuPublishedURL(value?.url || '') || /发布成功|已发布|审核中|审核通过/.test(value?.text || ''), 90000);
+  try { submitted = await submitOnceAndRead(finalClick, async () => {await submitObserver?.capture();const apiConfirmed=submitDraftId?confirmedZhihuSubmitObservation(submitObserver?.getObservation(),submitDraftId):null;const pageState=await page.evaluateFunction(() => ({url:location.href,text:document.body.innerText.slice(-6000),
+    links:[...document.querySelectorAll('a[href]')].filter(a=>/zhuanlan\.zhihu\.com\/p\/\d+/.test(a.href)).map(a=>a.href)}));return {...pageState,api_confirmed:apiConfirmed};},
+  value => isZhihuPublishedURL(value?.url || '') || /发布成功|已发布|审核中|审核通过/.test(value?.text || '') || Boolean(value?.api_confirmed?.confirmed), 90000);
   } catch(error){await submitObserver?.capture();await submitObserver?.stop();throw error;} finally {
     // The observed DOM button is already bound to this exact saved draft.
     // No upload, tab selection, ownership adoption or active-tab restoration
@@ -434,8 +435,10 @@ async function publishZhihuArticle(page, article, options) {
   }
   if (submitted.notClicked) {await submitObserver?.stop();throw new Error('知乎发布按钮不唯一或不可用，未提交');}
   const receipt = submitted.receipt;
-  const url = isZhihuPublishedURL(receipt?.url||'')?receipt.url:'';
-  const confirmed = Boolean(url || /发布成功|已发布|审核中/.test(receipt?.text || ''));
+  const apiConfirmed = receipt?.api_confirmed || (submitDraftId ? confirmedZhihuSubmitObservation(submitObserver?.getObservation(), submitDraftId) : null);
+  const domUrl = isZhihuPublishedURL(receipt?.url||'')?receipt.url:'';
+  const url = domUrl || (apiConfirmed?.url && isZhihuPublishedURL(apiConfirmed.url) ? apiConfirmed.url : '');
+  const confirmed = Boolean(url || /发布成功|已发布|审核中/.test(receipt?.text || '') || apiConfirmed?.confirmed);
   if(!confirmed){
     const network=await page.bridgeCommand('network',{cmd:'list',limit:200},10000).catch(()=>null);
     if(network?.requests)writeEvidence(evidenceDir,'zhihu-submit-network.json',network.requests.filter(n=>/publish|articles|draft|captcha|verify/.test(n.url||'')).map(n=>({requestId:n.requestId,method:n.method,path:(()=>{try{return new URL(n.url).pathname}catch{return ''}})(),status:n.status,failed:n.failed,finishedAt:n.finishedAt})));
@@ -446,6 +449,7 @@ async function publishZhihuArticle(page, article, options) {
   if(confirmed)job.preserveTaskPageOnPublicationFailure=false;
   const output = {success:confirmed,status:confirmed?'submitted':'submission_unknown',platform:'知乎',publishURL:url,publishUrl:url,
     management_url:receipt?.url || '',submit_count:1,no_resubmit:true,submission_uncertain:!confirmed,
+    api_confirmed:Boolean(apiConfirmed?.confirmed),
     message:confirmed?'知乎已提交，公开状态待核验':'知乎已点击一次投稿，回执待核验',evidenceDir};
   writeEvidence(evidenceDir,'zhihu-result.json',{...output,readback:receipt});
   return output;

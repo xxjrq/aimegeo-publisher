@@ -9,7 +9,7 @@ function readCsdnPublicationOutcome() {
     if (!visible(node) || node.closest('textarea,input,[contenteditable="true"],.CodeMirror,.cm-editor,.markdown_views,.markdown-body,article')) return false;
     const text = (node.innerText || '').trim();
     return text.length > 0 && text.length < 180 && ![...node.children].some(child => (child.innerText || '').trim() === text)
-      && /今日发文已达上限|今日发文额度已用完|今天.*已达日发布上限/.test(text);
+      && /今日发文已达上限|当前已达发文上限|今日发文额度已用完|今天.*已达日发布上限/.test(text);
   }).map(node => (node.innerText || '').trim());
   return {url: location.href, title: document.title,
     editor_title: document.querySelector('.article-bar__title--input')?.value || '', native_messages: [...new Set(messages)]};
@@ -22,7 +22,7 @@ function csdnDailyLimitResult(state, expectedTitle, {submitCount, observedAt = n
     || String(state.editor_title || '').trim() !== String(expectedTitle || '').trim()
     || ![0, 1].includes(submitCount) || !Number.isFinite(Date.parse(observedAt))) return null;
   const message = (Array.isArray(state.native_messages) ? state.native_messages : [])
-    .find(value => typeof value === 'string' && /今日发文已达上限|今日发文额度已用完|今天.*已达日发布上限/.test(value));
+    .find(value => typeof value === 'string' && /今日发文已达上限|当前已达发文上限|今日发文额度已用完|今天.*已达日发布上限/.test(value));
   if (!message) return null;
   const nextDay = new Date(Date.parse(observedAt) + 8 * 3600000);
   nextDay.setUTCHours(24, 0, 0, 0);
