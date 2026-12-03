@@ -86,6 +86,18 @@ function clearModuleCache(resolvedPath) {
   } catch {
     // ignore
   }
+  try {
+    const resolved = require.resolve(resolvedPath);
+    delete require.cache[resolved];
+  } catch {
+    // ignore
+  }
+  try {
+    const real = fs.realpathSync(resolvedPath);
+    delete require.cache[real];
+  } catch {
+    // ignore
+  }
 }
 
 function loadAdapterFile(filePath, source = 'explicit') {

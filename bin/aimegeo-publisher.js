@@ -68,14 +68,14 @@ function helpText() {
   return [
     `aimegeo-publisher v${publisher.version}`,
     '',
-    '基础与环境命令:',
+    '基础与环境命令（首推 EasyBR 指纹浏览器 + Easy WebBridge；也兼容其他接入 WebBridge 或 CDP 的浏览器）:',
     '  aimegeo-publisher version [--json]',
     '  aimegeo-publisher platforms [--adapters-dir <dir>] [--json]',
     '  aimegeo-publisher environments [--json]',
-    '  aimegeo-publisher doctor [--cdp-url <url>] [--adapters-dir <dir>] [--json]',
-    '  aimegeo-publisher inspect-account --platform <name> [--browser-id <id>] [--cdp-url <url>] [--json]',
+    '  aimegeo-publisher doctor [--browser-id <id>] [--environment-id <id>] [--cdp-url <url>] [--adapters-dir <dir>] [--json]',
+    '  aimegeo-publisher inspect-account --platform <name> [--browser-id <id>] [--environment-id <id>] [--cdp-url <url>] [--json]',
     '',
-    '发布命令:',
+    '发布命令（未启动的绑定环境与目标网页均会自动拉起并打开）:',
     '  aimegeo-publisher publish [--input-json <file>] --platform <name> --title <text>',
     '    [--markdown-file <file> | --content <text>] [--video <mp4>] [--cover <file>]',
     '    [--images <a,b>] [--tags <t1,t2>] [--summary <text>]',
@@ -86,12 +86,13 @@ function helpText() {
     '任意平台扩展与经验沉淀（AI 自愈核心）:',
     '  aimegeo-publisher adapters [--adapters-dir <dir>] [--json]',
     '  aimegeo-publisher init-adapter <platform> --url <entryUrl> [--name <label>] [--content-types article,video] [--dir <dir>] [--force] [--json]',
-    '  aimegeo-publisher inspect-page --url <url> [--browser-id <id>] [--cdp-url <url>] [--wait-ms <ms>] [--json]',
+    '  aimegeo-publisher inspect-page --url <url> [--browser-id <id>] [--environment-id <id>] [--cdp-url <url>] [--wait-ms <ms>] [--json]',
     '  aimegeo-publisher learn --platform <name> --lesson <text> [--category <cat>] [--selector <css>] [--selector-key <key>] [--json]',
     '  aimegeo-publisher lessons [--platform <name>] [--json]',
     '',
     '常用参数:',
-    '  --cdp-url <url>   直接连接本机 Chrome CDP（如 http://127.0.0.1:9222），无需 EasyBR 即可跑通单账号',
+    '  --browser-id <id> 账号绑定的 EasyBR / WebBridge 浏览器环境 ID（首推）',
+    '  --cdp-url <url>   可选高级参数：直连其他支持远程调试端口的浏览器',
     '  --adapter <file>  显式指定自定义平台适配器单文件',
     '  --dry-run         仅执行参数与编辑器填充预检，绝不触发真实对外投稿',
     '  --json            输出结构化 JSON',
@@ -209,45 +210,35 @@ function buildPublishPayload(flags) {
 async function handleDoctor(flags, asJson) {
   const adapterOpts = adapterOptionsFromFlags(flags);
   const discovered = publisher.adapterRegistry.discoverAdapters(adapterOpts);
-  const cdpUrl = String(flags['cdp-url'] || process.env.AIGEO_CDP_URL || 'http://127.0.0.1:9222').trim();
-  const cdpProbe = await publisher.environmentClient.probeCdpEndpoint(cdpUrl).catch((err) => ({
-    online: false, url: cdpUrl, error: err.message
-  }));
+  const envDiag = await publisher.environmentClient.diagnoseEnvironment({
+    ...(flags['browser-id'] ? { browser_id: String(flags['browser-id']) } : {}),
+    ...(flags['environment-id'] ? { environment_id: String(flags['environment-id']) } : {}),
+    ...(flags['cdp-url'] ? { cdp_url: String(flags['cdp-url']) } : {})
+  });
 
-  let webbridge = { online: false, browsers: 0, error: '' };
-  let environments = [];
-  try {
-    const status = await publisher.environmentClient.getEnvironmentStatus();
-    environments = await publisher.environmentClient.getEnvironmentList({});
-    webbridge = { online: true, ...status };
-  } catch (error) {
-    webbridge = { online: false, browsers: 0, error: error.message };
-  }
-
-  const ready = webbridge.online || cdpProbe.online;
-  const hints = [];
-  if (!ready) {
-    hints.push('未检测到在线浏览器：多账号推荐使用 EasyBR（开启 Easy WebBridge）；单账号零配置可直接用 --remote-debugging-port=9222 启动 Chrome 并传入 --cdp-url http://127.0.0.1:9222。');
-  }
+  const aiAutoActions = [...(envDiag.ai_auto_actions || [])];
   if (!discovered.adapters.length) {
-    hints.push('尚未沉淀自定义平台适配器，可用 aimegeo-publisher init-adapter <平台> --url <编辑页URL> 快速新增。');
+    aiAutoActions.push('尚未沉淀自定义平台适配器，AI 可通过 inspect-page + init-adapter 自动接入任意新平台。');
   }
 
   printOutput({
     ok: true,
-    ready,
+    ready: envDiag.ready,
+    recommended_browser: envDiag.recommended_browser,
     version: publisher.version,
     node_version: process.version,
-    easy_webbridge: webbridge,
-    environments,
-    chrome_cdp: cdpProbe,
+    easybr: envDiag.easybr,
+    easy_webbridge: envDiag.easy_webbridge,
+    ...(envDiag.cdp_probe ? { cdp_probe: envDiag.cdp_probe } : {}),
+    binding_check: envDiag.binding_check,
+    ai_auto_actions: aiAutoActions,
+    human_actions: envDiag.human_actions,
     custom_adapters: {
       count: discovered.adapters.length,
       dirs: discovered.dirs,
       errors: discovered.errors
     },
-    learnings_dir: publisher.learningStore.getLearningsDir(),
-    hints
+    learnings_dir: publisher.learningStore.getLearningsDir()
   }, asJson);
 }
 

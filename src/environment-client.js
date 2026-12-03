@@ -1,9 +1,13 @@
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const easyWebBridge = require("./easy-webbridge-client");
 const { openPage: openCdpPage } = require("./cdp-client");
 const { accountEnvironmentCandidates } = require("./account-browser-id");
 
 // EasyBR 本机管理接口：环境没开时由客户端负责拉起，不要求用户手动点开。
 const EASYBR_DEFAULT_API = "http://127.0.0.1:3001";
+const EASYBR_DOWNLOAD_URL = "https://ebrower.com/";
 const AUTO_LAUNCH_WAIT_MS = Number(process.env.AIGEO_ENVIRONMENT_AUTOLAUNCH_WAIT_MS || 25000);
 const AUTO_LAUNCH_POLL_MS = 1000;
 const launching = new Map();
@@ -125,7 +129,11 @@ async function ensureLaunchedEnvironment(payload = {}) {
     available = [];
   }
   const target = available.find((item) => keys.includes(item.id));
-  if (!target) throw new Error(`EasyBR 中不存在环境 ${keys.join("/")}`);
+  if (!target) {
+    const sample = available.slice(0, 6).map((item) => `${item.id}(${item.name})`).join("、");
+    const suffix = sample ? `；当前可用环境：${sample}` : "；当前 EasyBR 内无可用环境";
+    throw new Error(`EasyBR 中不存在环境 ${keys.join("/")}${suffix}`);
+  }
   const browser = await launchEasyBrEnvironment(target.id);
   return normalizeWebBridgeBrowser(browser);
 }
@@ -189,6 +197,28 @@ async function ensureEnvironment(payload = {}) {
   }
 }
 
+function detectInstalledEasyBr(options = {}) {
+  const candidates = [
+    options.installedPath,
+    process.env.EASYBR_APP_PATH,
+    "/Applications/EasyBR.app",
+    "/Applications/EasyBrowser.app",
+    path.join(os.homedir(), "Applications", "EasyBR.app"),
+    "C:\\Program Files\\EasyBR\\EasyBR.exe",
+    path.join(os.homedir(), "AppData", "Local", "Programs", "EasyBR", "EasyBR.exe")
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        return { installed: true, path: candidate, download_url: EASYBR_DOWNLOAD_URL };
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return { installed: false, path: "", download_url: EASYBR_DOWNLOAD_URL };
+}
+
 async function probeCdpEndpoint(cdpUrl, timeoutMs = 1500) {
   const base = String(cdpUrl || "").trim().replace(/\/$/, "");
   if (!/^https?:\/\/\S+$/i.test(base)) {
@@ -214,18 +244,149 @@ async function probeCdpEndpoint(cdpUrl, timeoutMs = 1500) {
   }
 }
 
+async function diagnoseEnvironment(payload = {}, options = {}) {
+  const installInfo = detectInstalledEasyBr(options);
+  const requestedKeys = requestedEnvironmentKeys(payload);
+  const explicitCdpUrl = String(payload.cdp_url || payload.cdpUrl || process.env.AIGEO_CDP_URL || "").trim().replace(/\/$/, "");
+  const cdpProbe = explicitCdpUrl ? await probeCdpEndpoint(explicitCdpUrl).catch((err) => ({
+    online: false, url: explicitCdpUrl, error: err.message
+  })) : null;
+
+  let easyBrOnline = false;
+  let easyBrError = "";
+  let allEnvs = [];
+  try {
+    allEnvs = await listEasyBrEnvironments();
+    easyBrOnline = true;
+  } catch (error) {
+    easyBrError = error.message;
+  }
+
+  let bridgeOnline = false;
+  let bridgeError = "";
+  let openedBrowsers = [];
+  try {
+    const raw = await easyWebBridge.listBrowsers();
+    openedBrowsers = normalizeWebBridgeList(raw);
+    bridgeOnline = true;
+  } catch (error) {
+    bridgeError = error.message;
+  }
+
+  const availableMap = new Map();
+  for (const item of openedBrowsers) {
+    availableMap.set(item.environment_id, { id: item.environment_id, name: item.name || item.environment_id, online: true });
+  }
+  for (const item of allEnvs) {
+    if (!availableMap.has(item.id)) {
+      availableMap.set(item.id, { id: item.id, name: item.name || item.id, online: false });
+    }
+  }
+  const availableCombined = Array.from(availableMap.values());
+
+  const aiAutoActions = [];
+  const humanActions = [];
+
+  if (!easyBrOnline && !bridgeOnline && !cdpProbe?.online) {
+    if (installInfo.installed) {
+      humanActions.push(`本机已检测到首推的 EasyBR 指纹浏览器（${installInfo.path}），请打开它并确认服务已启动；如使用其他浏览器，请开启 Easy WebBridge 或传入 --cdp-url。`);
+    } else {
+      humanActions.push(`首推下载并安装 EasyBR 指纹浏览器（${EASYBR_DOWNLOAD_URL}，内置 Easy WebBridge，Windows 安装按提示点“下一步”）；如使用其他浏览器，可开启 Easy WebBridge 或通过 --cdp-url 接入。`);
+    }
+  } else if (easyBrOnline && !bridgeOnline) {
+    aiAutoActions.push("EasyBR 已运行，若尚未打开浏览器环境，发布或排查时可由系统自动拉起环境并上线 Easy WebBridge。");
+  }
+
+  let bindingCheck = null;
+  if (requestedKeys.length) {
+    const onlineHit = openedBrowsers.find((item) =>
+      requestedKeys.includes(item.environment_id) || requestedKeys.includes(item.id)
+    );
+    const easyBrHit = allEnvs.find((item) => requestedKeys.includes(item.id));
+    if (onlineHit) {
+      bindingCheck = {
+        requested_ids: requestedKeys,
+        status: "online",
+        ready: true,
+        matched_environment: onlineHit,
+        message: `绑定环境 ${onlineHit.name} (${onlineHit.environment_id}) 已在线，发布时会自动打开目标网页`
+      };
+      aiAutoActions.push(`已就绪：发布时将自动在环境「${onlineHit.name}」中打开目标页面并执行。`);
+    } else if (easyBrHit) {
+      bindingCheck = {
+        requested_ids: requestedKeys,
+        status: "closed_can_auto_launch",
+        ready: true,
+        matched_environment: { environment_id: easyBrHit.id, name: easyBrHit.name, online: false },
+        message: `绑定环境 ${easyBrHit.name} (${easyBrHit.id}) 当前未启动，发布时将自动拉起并打开目标网页`
+      };
+      aiAutoActions.push(`环境「${easyBrHit.name}」存在但未启动，发布时将自动拉起并打开目标网页。`);
+    } else if (easyBrOnline || bridgeOnline) {
+      bindingCheck = {
+        requested_ids: requestedKeys,
+        status: "missing",
+        code: "bound_environment_missing",
+        ready: false,
+        available_environments: availableCombined.slice(0, 20),
+        message: `账号绑定的浏览器环境（${requestedKeys.join("/")}）在当前 EasyBR / Easy WebBridge 中不存在或已被删除`
+      };
+      humanActions.push(
+        availableCombined.length
+          ? `账号绑定的环境 ${requestedKeys.join("/")} 不存在，请在下方可用环境中选择或新建环境重新绑定：${availableCombined.slice(0, 5).map((e) => `${e.name}(${e.id})`).join("、")}`
+          : `当前暂无任何可用浏览器环境，请先在 EasyBR 创建一个环境并登录对应平台账号。`
+      );
+    } else {
+      bindingCheck = {
+        requested_ids: requestedKeys,
+        status: "browser_unavailable",
+        ready: false,
+        message: `无法校验绑定环境 ${requestedKeys.join("/")}：EasyBR（${easyBrError || "未运行"}）与 Easy WebBridge（${bridgeError || "未上线"}）均不可用`
+      };
+    }
+  } else if (easyBrOnline || bridgeOnline) {
+    aiAutoActions.push("未指定 --browser-id 时，可在发布时传入目标环境 ID；未打开的环境与目标网页均会自动拉起与打开。");
+  }
+
+  const ready = Boolean((bindingCheck ? bindingCheck.ready : (openedBrowsers.length > 0 || (easyBrOnline && allEnvs.length > 0))) || cdpProbe?.online);
+
+  return {
+    ready,
+    recommended_browser: "EasyBR",
+    easybr: {
+      installed: installInfo.installed,
+      app_path: installInfo.path,
+      download_url: EASYBR_DOWNLOAD_URL,
+      online: easyBrOnline,
+      api_url: easyBrApi(),
+      total_environments: allEnvs.length,
+      environments: allEnvs,
+      error: easyBrError
+    },
+    easy_webbridge: {
+      online: bridgeOnline,
+      opened_count: openedBrowsers.length,
+      opened_environments: openedBrowsers,
+      error: bridgeError
+    },
+    ...(cdpProbe ? { cdp_probe: cdpProbe } : {}),
+    binding_check: bindingCheck,
+    ai_auto_actions: aiAutoActions,
+    human_actions: humanActions
+  };
+}
+
 async function getEnvironmentControl(payload = {}) {
   const cdpUrl = String(payload.cdp_url || payload.cdpUrl || process.env.AIGEO_CDP_URL || "").trim().replace(/\/$/, "");
   if (cdpUrl) {
     if (!/^https?:\/\/\S+$/i.test(cdpUrl)) {
-      throw new Error(`非法的 Chrome CDP 地址: ${cdpUrl}`);
+      throw new Error(`非法的 CDP 地址: ${cdpUrl}`);
     }
     return {
       env: {
-        id: "chrome-cdp",
-        browser_id: "chrome-cdp",
-        environment_id: "chrome-cdp",
-        name: "Chrome CDP",
+        id: "browser-cdp",
+        browser_id: "browser-cdp",
+        environment_id: "browser-cdp",
+        name: "Browser CDP",
         online: true,
         opened: true,
         isopen: true,
@@ -349,6 +510,8 @@ function normalizeBrowserProvider(value) {
 module.exports = {
   setEasyBrTransport,
   probeCdpEndpoint,
+  detectInstalledEasyBr,
+  diagnoseEnvironment,
   getEnvironmentStatus,
   getOpenedEnvironments,
   getEnvironmentList,

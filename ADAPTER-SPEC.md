@@ -61,7 +61,7 @@ module.exports = {
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `ctx.page` | `CdpPage \| EasyWebBridgePage` | 当前打开的浏览器标签页对象，支持 `evaluateFunction(fn, ...args)`、`screenshot(path)`、`uploadFiles(...)` 等 |
+| `ctx.page` | `EasyWebBridgePage \| CdpPage` | 当前在 EasyBR 环境中打开的浏览器标签页对象，支持 `evaluateFunction(fn, ...args)`、`screenshot(path)`、`uploadFiles(...)` 等 |
 | `ctx.article` | `object` | `{ title, content, summary, tags, cover, images, videoPath, contentType }` |
 | `ctx.dryRun` | `boolean` | 为 `true` 时**严禁触发真实投稿** |
 | `ctx.deliveryGoal` | `'publish' \| 'save_draft'` | 交付目标 |

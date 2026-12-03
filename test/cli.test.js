@@ -77,3 +77,16 @@ test('CLI publish --dry-run validates markdown article without touching live bro
   assert.equal(payload.ok, true);
   assert.equal(payload.dry_run, true);
 });
+
+test('CLI doctor --json returns diagnostic payload without throwing', () => {
+  const res = spawnSync(process.execPath, [cliPath, 'doctor', '--browser-id', 'missing-env', '--json'], { encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr);
+  const payload = JSON.parse(res.stdout);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.recommended_browser, 'EasyBR');
+  assert.ok(payload.easybr && typeof payload.easybr === 'object');
+  assert.ok(payload.easy_webbridge && typeof payload.easy_webbridge === 'object');
+  assert.ok(payload.binding_check && payload.binding_check.requested_ids.includes('missing-env'));
+  assert.ok(Array.isArray(payload.ai_auto_actions));
+  assert.ok(Array.isArray(payload.human_actions));
+});

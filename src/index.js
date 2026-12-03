@@ -76,6 +76,57 @@ function listAllPlatforms(options = {}) {
   };
 }
 
+async function invokeRuntimeAction(action, payload = {}) {
+  const name = String(action || '').trim();
+  switch (name) {
+    case 'diagnose_environment':
+      return await environmentClient.diagnoseEnvironment(payload);
+    case 'list_platforms':
+      return listAllPlatforms(payload);
+    case 'list_adapters': {
+      const discovered = adapterRegistry.discoverAdapters(payload);
+      return {
+        dirs: discovered.dirs,
+        errors: discovered.errors,
+        adapters: discovered.adapters.map((item) => ({
+          id: item.id,
+          name: item.name,
+          version: item.version,
+          contentTypes: item.contentTypes,
+          entryUrl: item.entryUrl,
+          aliases: item.aliases,
+          notes: item.notes,
+          hasInspectAccount: item.hasInspectAccount,
+          filePath: item.filePath,
+          source: item.source
+        }))
+      };
+    }
+    case 'init_adapter':
+      return adapterRegistry.scaffoldAdapter(payload.platform, payload);
+    case 'inspect_page':
+      return await publishServiceMod.inspectTargetPage(payload);
+    case 'list_lessons':
+      return payload.platform
+        ? learningStore.readPlatformLearning(payload.platform, payload)
+        : learningStore.listPlatformLearnings(payload);
+    case 'record_lesson':
+      return learningStore.recordLesson(payload.platform, payload, payload);
+    default:
+      throw new Error(`不支持的运行时扩展动作: ${name || '(empty)'}`);
+  }
+}
+
+async function runExtensionJob(job, _context) {
+  const moduleKey = String(job?.module_key || job?.moduleKey || '').trim();
+  if (moduleKey !== 'publisher.extension') {
+    return null;
+  }
+  const action = String(job?.action || job?.type || '').trim();
+  const data = await invokeRuntimeAction(action, job?.payload || {});
+  return { success: true, module_key: moduleKey, action, data };
+}
+
 module.exports = {
   version: pkg.version,
   name: pkg.name,
@@ -83,6 +134,8 @@ module.exports = {
   ARTICLE_PLATFORMS,
   VIDEO_PLATFORMS,
   listAllPlatforms,
+  invokeRuntimeAction,
+  runExtensionJob,
   PublishService: publishServiceMod.PublishService,
   inspectTargetPage: publishServiceMod.inspectTargetPage,
   publishServiceMod,

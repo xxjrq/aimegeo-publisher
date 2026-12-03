@@ -1,6 +1,6 @@
 {
   "name": "aimegeo-publisher",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "Open-source multi-platform self-media publishing adapters and CLI for Easy WebBridge and Chrome CDP.",
   "license": "MIT",
   "main": "./src/index.js",
